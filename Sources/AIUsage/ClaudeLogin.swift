@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 struct ClaudeCredential {
     let accessToken: String
@@ -55,11 +56,34 @@ enum ClaudeLogin {
         let child = try ChildProcess(URL(fileURLWithPath: "/usr/bin/security"),
                                      ["find-generic-password", "-s", "Claude Code-credentials", "-w"], timeout: 10)
         defer { child.close() }
-        if let data = try? child.all(), let credential = ClaudeCredential(data) { return credential }
-        let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/.credentials.json")
-        if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 1_000_000,
-           let data = try? Data(contentsOf: file), let credential = ClaudeCredential(data) { return credential }
-        throw UsageFailure.signIn
+        let data = try child.all()
+        return try savedLogin(keychainData: data, keychainStatus: child.exitStatus) {
+            let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/.credentials.json")
+            if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 1_000_000,
+               let data = try? Data(contentsOf: file) { return data }
+            return nil
+        }
+    }
+
+    static func savedLogin(keychainData: Data, keychainStatus: Int32?, file: () -> Data?) throws -> ClaudeCredential {
+        // An existing item is authoritative, including logout/empty OAuth state.
+        // Only a genuinely missing Keychain item permits the CLI's file fallback.
+        let data: Data?
+        switch keychainStatus {
+        case 0: data = keychainData
+        case 44: data = file() // security: errSecItemNotFound
+        default: throw UsageFailure.unavailable
+        }
+        guard let data, let credential = ClaudeCredential(data) else { throw UsageFailure.signIn }
+        return credential
+    }
+
+    static func identity() throws -> String? {
+        do {
+            let credential = try read()
+            // Compare logins without retaining raw tokens in the store or preferences.
+            return SHA256.hash(data: Data(credential.accessToken.utf8)).map { String(format: "%02x", $0) }.joined()
+        } catch UsageFailure.signIn { return nil }
     }
 
     static let arguments = ["--print", "--input-format", "stream-json", "--output-format", "stream-json",
@@ -86,9 +110,13 @@ enum ClaudeLogin {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline, child.isRunning {
             Thread.sleep(forTimeInterval: 1)
-            let current = try read()
-            if !current.canRenew, !current.usable() { throw UsageFailure.signIn }
-            if current.accessToken != credential.accessToken, current.usable() { return current.accessToken }
+            // Credential persistence may be momentarily unavailable during rotation.
+            if let current = try? read(), current.accessToken != credential.accessToken, current.usable() {
+                return current.accessToken
+            }
+        }
+        if let current = try? read(), current.accessToken != credential.accessToken, current.usable() {
+            return current.accessToken
         }
         // Startup only refreshes expiring tokens. A still-valid rejected token
         // that remains unchanged is a real reconnect case, not an endless retry.

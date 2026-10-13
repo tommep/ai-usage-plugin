@@ -69,6 +69,11 @@ the app does not handle your password or write tokens. A revoked or unrenewable
 login still requires sign-in. Manual **Reconnect Claude** is also available in
 the panel’s More options menu if background renewal keeps failing.
 
+The app also checks for saved Claude login changes every 15 seconds and on wake
+or activation. Signing in through Claude Code outside the app automatically
+refreshes the meter. An empty Keychain login does not reuse an obsolete credential
+file, and temporary Keychain access failures do not count as signing out.
+
 Codex is read through its CLI app-server quota interface. Claude is read through
 its internal OAuth usage endpoint, using the macOS Keychain login, with the existing CLI
 credential file as a fallback. Claude may ask macOS for access to its Keychain item.

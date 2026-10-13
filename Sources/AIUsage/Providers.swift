@@ -96,6 +96,7 @@ final class ChildProcess {
     private let lock = NSLock()
     private var timeoutFlag = false
     var isRunning: Bool { process.isRunning }
+    var exitStatus: Int32? { process.isRunning ? nil : process.terminationStatus }
     var timedOut: Bool { lock.lock(); defer { lock.unlock() }; return timeoutFlag }
 
     init(_ executable: URL, _ arguments: [String], timeout: Double = 20, environment: [String: String]? = nil, directory: URL? = nil) throws {
@@ -149,6 +150,7 @@ final class ChildProcess {
             data.append(chunk)
             guard data.count <= 1_000_000 else { throw UsageFailure.invalidData }
         }
+        process.waitUntilExit()
         if timedOut { throw UsageFailure.timeout }
         return data
     }
