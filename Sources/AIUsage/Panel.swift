@@ -34,7 +34,10 @@ struct UsagePanel: View {
 
             ScrollView {
                 if showingSettings {
-                    SettingsView(preferences: store.preferences, settings: store.settings)
+                    SettingsView(preferences: store.preferences, settings: store.settings,
+                                 onlyWindow: Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { provider in
+                                     store.onlyWindowTitle(provider).map { (provider, $0) }
+                                 }))
                 } else {
                     VStack(spacing: 12) {
                         ForEach(Provider.allCases) { provider in ProviderRow(provider: provider, store: store) }
@@ -87,17 +90,22 @@ private struct ProviderRow: View {
                     .accessibilityHidden(true)
                 Text(provider.rawValue).font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Menu {
-                    Picker("", selection: Binding(get: { store.preferences.choice(provider) }, set: { store.preferences.choices[provider] = $0 })) {
-                        ForEach(WindowChoice.allCases) { choice in
-                            Text(choice == .short ? shortWindowTitle : choice.title).tag(choice)
-                        }
-                    }.pickerStyle(.inline).labelsHidden()
-                } label: {
-                    Text(featured?.title ?? store.preferences.choice(provider).title).font(.system(size: 10, weight: .medium))
+                if let only = store.onlyWindowTitle(provider) {
+                    Text(only).font(.system(size: 10, weight: .medium)).foregroundStyle(Palette.muted)
+                        .help("\(provider.rawValue) currently reports only this usage window.")
+                } else {
+                    Menu {
+                        Picker("", selection: Binding(get: { store.preferences.choice(provider) }, set: { store.preferences.choices[provider] = $0 })) {
+                            ForEach(WindowChoice.allCases) { choice in
+                                Text(choice == .short ? shortWindowTitle : choice.title).tag(choice)
+                            }
+                        }.pickerStyle(.inline).labelsHidden()
+                    } label: {
+                        Text(featured?.title ?? store.preferences.choice(provider).title).font(.system(size: 10, weight: .medium))
+                    }
+                    .menuStyle(.borderlessButton).fixedSize().foregroundStyle(Palette.muted)
+                    .accessibilityLabel("\(provider.rawValue) menu bar window")
                 }
-                .menuStyle(.borderlessButton).fixedSize().foregroundStyle(Palette.muted)
-                .accessibilityLabel("\(provider.rawValue) menu bar window")
             }
 
             if let featured, !signingIn {
@@ -117,7 +125,15 @@ private struct ProviderRow: View {
                         Spacer()
                         Text(window.detail(at: store.now))
                             .font(.system(size: 10)).monospacedDigit().foregroundStyle(Palette.muted)
-                    }.help(window.resetsAt.map { "Reset: \($0.formatted(date: .complete, time: .shortened))" } ?? "Claude has not provided a reset time for this window.")
+                    }.help(window.resetsAt.map { "Reset: \($0.formatted(date: .complete, time: .shortened))" } ?? "\(provider.rawValue) has not provided a reset time for this window.")
+                }
+                if let credits = snapshot?.resetCredits {
+                    HStack {
+                        Text("Limit resets").font(.system(size: 11, weight: .medium))
+                        Spacer()
+                        Text(credits.detail(at: store.now))
+                            .font(.system(size: 10)).monospacedDigit().foregroundStyle(Palette.muted)
+                    }.help("Unused resets refill your \(provider.rawValue) allowance early when redeemed." + (credits.nextExpiry.map { " Next expiry: \($0.formatted(date: .complete, time: .shortened))" } ?? ""))
                 }
                 if let message = store.staleMessage(provider) {
                     Text(message).font(.system(size: 10)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)

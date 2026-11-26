@@ -42,6 +42,123 @@ final class UsageTests: XCTestCase {
         XCTAssertThrowsError(try UsageParser.codex(Data(#"{"result":{"rateLimits":null}}"#.utf8), at: now))
     }
 
+    func testCodexNullWindowLengthOrResetKeepsReportedPercentage() throws {
+        let data = Data(#"{"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":38,"windowDurationMins":null,"resetsAt":null},"secondary":{"usedPercent":12,"windowDurationMins":10080}}}}"#.utf8)
+        let snapshot = try UsageParser.codex(data, at: now)
+        XCTAssertEqual(snapshot.windows.map(\.title), ["Primary limit", "Weekly"])
+        XCTAssertEqual(snapshot.windows.map(\.used), [38, 12])
+        XCTAssertNil(snapshot.windows[0].resetsAt)
+        XCTAssertNil(snapshot.windows[1].resetsAt)
+        XCTAssertEqual(snapshot.windows[0].detail(at: now), "38% used · reset time not provided")
+        XCTAssertEqual(snapshot.featured(weekly: true, at: now)?.title, "Weekly")
+        XCTAssertEqual(snapshot.featured(weekly: false, at: now)?.title, "Primary limit")
+        XCTAssertNil(snapshot.resetCredits)
+        // A reported zero length or impossible percentage is malformed, not merely absent.
+        XCTAssertThrowsError(try UsageParser.codex(Data(#"{"result":{"rateLimits":{"primary":{"usedPercent":38,"windowDurationMins":0,"resetsAt":1100000}}}}"#.utf8), at: now))
+        XCTAssertThrowsError(try UsageParser.codex(Data(#"{"result":{"rateLimits":{"primary":{"usedPercent":138,"windowDurationMins":null}}}}"#.utf8), at: now))
+    }
+
+    func testCodexResetCreditsFromCurrentResponseShape() throws {
+        let bucket = #"{"limitId":"codex","limitName":null,"primary":{"usedPercent":38,"windowDurationMins":10080,"resetsAt":1100000},"secondary":null,"credits":{"hasCredits":true,"unlimited":false,"balance":"12.5"},"individualLimit":null,"spendControlReached":false,"planType":"pro","rateLimitReachedType":null}"#
+        func reply(_ credits: String) -> Data {
+            Data(#"{"id":2,"result":{"rateLimits":\#(bucket),"rateLimitsByLimitId":{"codex":\#(bucket)},"rateLimitResetCredits":\#(credits)}}"#.utf8)
+        }
+        // The redeemed and already-expired entries must not set the next expiry.
+        let snapshot = try UsageParser.codex(reply(#"{"availableCount":2,"credits":[{"id":"a","resetType":"codexRateLimits","status":"available","grantedAt":900000,"expiresAt":1700000,"title":"Full reset","description":"One free reset."},{"id":"b","resetType":"codexRateLimits","status":"available","grantedAt":900000,"expiresAt":1190000,"title":null,"description":null},{"id":"c","resetType":"codexRateLimits","status":"redeemed","grantedAt":900000,"expiresAt":1000100},{"id":"d","resetType":"codexRateLimits","status":"available","grantedAt":900000,"expiresAt":999000}]}"#), at: now)
+        XCTAssertEqual(snapshot.windows.map(\.title), ["Weekly"])
+        XCTAssertEqual(snapshot.plan, "pro")
+        XCTAssertEqual(snapshot.resetCredits, ResetCredits(available: 2, nextExpiry: Date(timeIntervalSince1970: 1_190_000)))
+        XCTAssertEqual(snapshot.resetCredits?.detail(at: now), "2 available · next expires in 2d 4h")
+        XCTAssertEqual(snapshot.resetCredits?.detail(at: now.addingTimeInterval(200_000)), "2 available")
+        XCTAssertEqual(ResetCredits(available: 1, nextExpiry: now.addingTimeInterval(3600)).detail(at: now), "1 available · expires in 1h 0m")
+
+        XCTAssertEqual(try UsageParser.codex(reply(#"{"availableCount":3,"credits":null}"#), at: now).resetCredits, ResetCredits(available: 3, nextExpiry: nil))
+        XCTAssertNil(try UsageParser.codex(reply(#"{"availableCount":0,"credits":[]}"#), at: now).resetCredits)
+        XCTAssertNil(try UsageParser.codex(reply("null"), at: now).resetCredits)
+        // A changed credits shape must not cost the usage reading itself.
+        let drifted = try UsageParser.codex(reply(#"{"availableCount":"two"}"#), at: now)
+        XCTAssertNil(drifted.resetCredits)
+        XCTAssertEqual(drifted.windows.first?.used, 38)
+    }
+
+    @MainActor
+    func testResetCreditsSurviveRestartAndEarlierCachesStillLoad() async throws {
+        let suite = "AIUsageTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let date = Date()
+        let window = UsageWindow(id: "primary", title: "Weekly", used: 38, resetsAt: date.addingTimeInterval(86400), minutes: 10080)
+        let credits = ResetCredits(available: 2, nextExpiry: date.addingTimeInterval(700_000))
+        let store = UsageStore(defaults: defaults, fetcher: { _ in UsageSnapshot(windows: [window], observedAt: date, plan: "pro", resetCredits: credits) })
+        store.refresh(.codex)
+        for _ in 0..<100 where !store.refreshing.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(store.snapshots[.codex]?.resetCredits, credits)
+        XCTAssertEqual(UsageStore(defaults: defaults).snapshots[.codex]?.resetCredits?.available, 2)
+
+        // A reading saved before this field existed has no resetCredits key at all.
+        let earlier = try JSONEncoder().encode(["Codex": UsageSnapshot(windows: [window], observedAt: date, plan: "pro")])
+        XCTAssertFalse(String(decoding: earlier, as: UTF8.self).contains("resetCredits"))
+        defaults.set(earlier, forKey: "lastKnownUsage.v1")
+        let restored = UsageStore(defaults: defaults)
+        XCTAssertEqual(restored.lastKnownWindow(.codex)?.used, 38)
+        XCTAssertNil(restored.snapshots[.codex]?.resetCredits)
+    }
+
+    @MainActor
+    func testWindowChoiceIsOfferedOnlyWhenTwoWindowsAreReported() {
+        let suite = "AIUsageTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = UsageStore(defaults: defaults)
+        let weekly = UsageWindow(id: "primary", title: "Weekly", used: 38, resetsAt: now.addingTimeInterval(86400), minutes: 10080)
+        let short = UsageWindow(id: "secondary", title: "5-hour", used: 5, resetsAt: now.addingTimeInterval(3600), minutes: 300)
+        // Unknown usage is not evidence of a single window.
+        XCTAssertNil(store.onlyWindowTitle(.codex))
+        store.snapshots[.codex] = UsageSnapshot(windows: [weekly], observedAt: now, plan: nil)
+        XCTAssertEqual(store.onlyWindowTitle(.codex), "Weekly")
+        store.preferences.choices[.codex] = .short
+        XCTAssertEqual(store.lastKnownWindow(.codex)?.title, "Weekly")
+        store.snapshots[.codex] = UsageSnapshot(windows: [weekly, short], observedAt: now, plan: nil)
+        XCTAssertNil(store.onlyWindowTitle(.codex))
+        XCTAssertEqual(store.lastKnownWindow(.codex)?.title, "5-hour")
+    }
+
+    @MainActor
+    func testClaudeWeeklyOnlyReplacesFiveHourWindowAndSurvivesRestart() async throws {
+        // Ultra may omit the five-hour window or explicitly return null.
+        for prefix in ["", #""five_hour":null,"#] {
+            let suite = "AIUsageTests.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let date = Date()
+            let reset = date.addingTimeInterval(86400).ISO8601Format()
+            let body = Data("{\(prefix)\"seven_day\":{\"utilization\":64,\"resets_at\":\"\(reset)\"}}".utf8)
+            let weeklyOnly = try UsageParser.claude(body, at: date)
+            let store = UsageStore(defaults: defaults, fetcher: { _ in weeklyOnly })
+            store.preferences.choices[.claude] = .short
+            store.snapshots[.claude] = UsageSnapshot(windows: [
+                UsageWindow(id: "five_hour", title: "5-hour", used: 95, resetsAt: date.addingTimeInterval(3600), minutes: 300)
+            ], observedAt: date, plan: nil)
+
+            store.refresh(.claude)
+            for _ in 0..<100 where !store.refreshing.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(store.refreshing.isEmpty)
+            XCTAssertNil(store.failures[.claude])
+            XCTAssertEqual(store.snapshots[.claude]?.windows.map(\.id), ["seven_day"])
+            XCTAssertEqual(store.lastKnownWindow(.claude)?.title, "Weekly")
+            XCTAssertEqual(store.lastKnownWindow(.claude)?.used, 64)
+            XCTAssertFalse(store.isStale(.claude))
+            XCTAssertEqual(store.onlyWindowTitle(.claude), "Weekly")
+            XCTAssertEqual(weeklyOnly.featured(weekly: false, at: date)?.id, "seven_day")
+            XCTAssertEqual(weeklyOnly.featured(weekly: true, at: date)?.id, "seven_day")
+
+            let restarted = UsageStore(defaults: defaults)
+            XCTAssertEqual(restarted.preferences.choice(.claude), .short)
+            XCTAssertEqual(restarted.lastKnownWindow(.claude)?.id, "seven_day")
+            XCTAssertTrue(restarted.isStale(.claude))
+        }
+    }
+
     @MainActor
     func testClaudeNullResetKeepsBothReportedPercentagesAndCachesThem() throws {
         let body = Data(#"{"five_hour":{"utilization":0.0,"resets_at":null},"seven_day":{"utilization":2.0,"resets_at":"2026-10-06T12:00:00.215319+00:00"}}"#.utf8)

@@ -19,7 +19,9 @@ and optionally receive alerts as your allowance runs low.
 - Separate Codex and Claude percentages in the menu bar.
 - Official provider icons in the dropdown, with letters, icons, or both in the menu bar.
 - Compact dropdown with reported usage windows and reset countdowns.
-- Independent short-window or weekly selections for each provider.
+- Codex limit resets you have available, with the time until the next one expires.
+- Independent short-window or weekly selections for each provider that reports
+  both. A provider reporting one window shows that window with nothing to choose.
 - Used / remaining display preference.
 - Optional alerts at 80% and 95%, and when an exhausted allowance renews.
 - Launch at login, background refresh, and official CLI reconnect flows.
@@ -96,8 +98,13 @@ These are subscription allowances; pay-as-you-go API billing is not supported.
   are saved locally across restarts and shown as stale until verified again.
 - Reset countdowns use provider-reported dates. The app waits for fresh evidence
   before showing renewed capacity; it never invents a reset or missing window.
-  Claude percentages remain usable when a reset time is absent; that window
+  Percentages remain usable when a provider leaves out a reset time; that window
   shows “reset time not provided” and does not generate quota-window alerts.
+  A Codex window reported without a length keeps its percentage under a neutral
+  “Primary limit” or “Secondary limit” label.
+- Plans without a five-hour limit report only a weekly window. The app shows
+  that window and keeps your saved choice in case a second window returns.
+- Codex limit resets are shown as reported. The app never redeems one.
 - Alerts start from a quiet baseline and are sent once per threshold per window.
   A jump over both thresholds produces one 95% alert. Renewal alerts require
   previously observed 100% exhaustion and a newly reported window with capacity.

@@ -175,6 +175,13 @@ final class UsageStore: ObservableObject {
             : windows.min { $0.minutes < $1.minutes }
     }
 
+    // One reported window leaves nothing to choose between. The saved choice is
+    // kept, so it applies again if the provider brings a second window back.
+    func onlyWindowTitle(_ provider: Provider) -> String? {
+        guard let windows = snapshots[provider]?.windows, windows.count == 1 else { return nil }
+        return windows[0].title
+    }
+
     func isStale(_ provider: Provider) -> Bool {
         guard let snapshot = snapshots[provider], let window = lastKnownWindow(provider) else { return false }
         return restoredProviders.contains(provider) || failures[provider] != nil || !snapshot.isFresh(at: now) || !window.active(at: now)

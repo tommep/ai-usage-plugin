@@ -3,6 +3,8 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var preferences: Preferences
     @ObservedObject var settings: SystemSettings
+    // Providers currently reporting a single window, with that window's title.
+    var onlyWindow: [Provider: String] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -25,9 +27,14 @@ struct SettingsView: View {
                                 .resizable().scaledToFit().frame(width: 18, height: 18).accessibilityHidden(true)
                             Text(provider.rawValue).font(.system(size: 11, weight: .medium))
                             Spacer()
-                            Picker("\(provider.rawValue) menu bar window", selection: Binding(get: { preferences.choice(provider) }, set: { preferences.choices[provider] = $0 })) {
-                                ForEach(WindowChoice.allCases) { choice in Text(choice.title).tag(choice) }
-                            }.pickerStyle(.menu).labelsHidden().controlSize(.small).frame(width: 128)
+                            if let only = onlyWindow[provider] {
+                                Text("\(only) only").foregroundStyle(Palette.muted)
+                                    .help("\(provider.rawValue) currently reports one usage window. Your saved choice applies again if a second one returns.")
+                            } else {
+                                Picker("\(provider.rawValue) menu bar window", selection: Binding(get: { preferences.choice(provider) }, set: { preferences.choices[provider] = $0 })) {
+                                    ForEach(WindowChoice.allCases) { choice in Text(choice.title).tag(choice) }
+                                }.pickerStyle(.menu).labelsHidden().controlSize(.small).frame(width: 128)
+                            }
                         }.frame(height: 22)
                     }
                 }
